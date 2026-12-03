@@ -24,7 +24,7 @@
 |---|---|
 | Source repo | `common-cause/dynamic-action-map` |
 | Branch | `main` |
-| Docker image | `civisanalytics/datascience-python:latest` |
+| Docker image | `civisanalytics/datascience-python:9.2.0` (Python 3.14.10; pinned 2026-12-03 from `:latest`, which was the same release) |
 | Command | `bash app/civis/sync_actions.sh` |
 
 The job is **GitHub-backed**: Civis clones the repo into `app/` and runs the
