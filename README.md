@@ -2,7 +2,7 @@
 
 Sheet-driven version of the commoncause.org state grassroots action map. An organizer-editable Google Sheet drives per-state action content; a daily Civis script syncs the Sheet to `data/states.json` and pushes to GitHub Pages, where the embed picks it up automatically.
 
-Replaces the static `docs/grassrootsmap.html` block previously pasted into the WordPress page.
+Replaces the static 680-line inline block previously pasted into the WordPress page (original preserved in the meta-project's `docs/grassrootsmap.html` for reference).
 
 ## How it works
 
@@ -18,7 +18,7 @@ data/states.json  ──git push──►  GitHub Pages
 
 - **The widget** (`src/embed.js`, `src/embed.css`) — pure HTML/CSS/JS. Loads `data/states.json` from the same GitHub Pages origin and renders a clickable US map plus a state dropdown. Built on Google Charts GeoChart, identical UX to the old inline block. Falls back to a hardcoded default if `states.json` 404s, so the page never breaks.
 - **The data** (`data/states.json`) — single source of truth for what each state shows. Owned by the sync script in production; safe to edit by hand for one-off fixes too.
-- **The sync** (`scripts/sync_actions.py`) — reads the source Sheet, validates rows, builds `states.json`, and (with `--push`) commits + pushes. Idempotent — only commits when content changes.
+- **The sync** (`scripts/sync_actions.py`) — reads the source Sheet, validates rows, builds `states.json`, and (with `--push`) publishes to `main` via the GitHub contents API (`ccef_connections.GitHubConnector` — no local git checkout needed on the Civis worker). Idempotent — only commits when content changes.
 
 ## WordPress embed (two lines)
 
@@ -38,8 +38,8 @@ Replaces the entire 680-line inline block that's there today.
    .venv\Scripts\python scripts/sync_actions.py --dry-run    # preview
    .venv\Scripts\python scripts/sync_actions.py              # write states.json
    ```
-4. **Push to GitHub** — create the repo at `github.com/common-cause/dynamic-action-map`, push `main`, enable Pages in repo Settings → Pages → Source: GitHub Actions.
-5. **Schedule on Civis** — wrap the sync in `civis/sync_actions.sh` (TODO: add this shell wrapper once the Civis Platform project is set up). Pass `--push` so changes ship.
+4. **Push to GitHub** — the repo is live at `github.com/common-cause/dynamic-action-map` with Pages enabled (Settings → Pages → Source: GitHub Actions). On a fresh setup: create the repo, push `main`, enable Pages.
+5. **Schedule on Civis** — done: a GitHub-backed Civis job runs `bash app/civis/sync_actions.sh` daily at 06:00 ET, which installs `ccef-connections[sheets]` (pinned release tag) and runs the sync with `--push`. See `civis/SCHEDULED_SCRIPTS.md` for job config and credentials.
 
 ## Local Development
 
@@ -63,10 +63,11 @@ dynamic-action-map/
 ├── scripts/
 │   └── sync_actions.py         # Pull from Sheet, write states.json, optionally git push
 ├── civis/
-│   └── SCHEDULED_SCRIPTS.md    # Civis scheduling docs (rolls up into meta-project cloud_schedule.md)
+│   ├── SCHEDULED_SCRIPTS.md    # Civis scheduling docs (rolls up into meta-project cloud_schedule.md)
+│   └── sync_actions.sh         # Version-controlled Civis job body (the GitHub-backed job runs this)
 ├── docs/
 │   └── sheet_template.md       # Google Sheet column spec for organizers
-├── requirements.txt            # gspread, google-auth, python-dotenv, ccef-connections
+├── requirements.txt            # python-dotenv + ccef-connections[sheets] (brings gspread, google-auth)
 └── .github/workflows/deploy.yml  # Auto-deploy to GitHub Pages on push to main
 ```
 
