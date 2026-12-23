@@ -29,6 +29,12 @@ filled) — those states fall back to the default automatically. Rows on the
 state-rows tab that exactly match the default action are also dropped so the
 JSON file stays compact.
 
+A row that can't be used (link that isn't a URL, half-filled row, missing row) never
+changes the map: that state keeps the action already published, every other state
+updates, and the job exits 1 naming the cell to fix. A missing required header
+publishes nothing. To take a state's action down on purpose, keep its row and clear
+the other cells.
+
 Rows for DC or "Other" are ignored — those are hardcoded to default in the embed.
 """
 
@@ -39,7 +45,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -65,6 +71,14 @@ CANONICAL_STATES = {
 
 # Sheet rows where the state column matches one of these are treated as the default row.
 DEFAULT_KEYS = {"default", "_default_", "default action", "fallback"}
+
+REQUIRED_HEADERS = ("state", "url", "headline", "description")
+
+# Problems already with someone to fix: {state: last day they don't fail the job}.
+# Still printed on every run. Delete the entry once the Sheet is fixed.
+KNOWN_PROBLEMS = {
+    "Georgia": date(2027, 1, 11),  # the URL cell holds a page title, not a link
+}
 
 
 def normalize_row(row: dict) -> dict:
@@ -108,7 +122,29 @@ def normalize_description(s: str) -> str:
     return "\n".join(out).strip()
 
 
-def validate_row(row: dict) -> tuple[str, dict] | None:
+def header_problems(tab: str, values: list[list[str]]) -> list[str]:
+    """One message per required header that row 1 of the tab lacks or repeats."""
+    header = [str(h).strip().lower() for h in (values[0] if values else [])]
+    out = []
+    for i, name in enumerate(REQUIRED_HEADERS):
+        if header.count(name) != 1:
+            what = "is missing" if name not in header else "appears more than once"
+            out.append(f"tab '{tab}', row 1: the '{name}' header {what} (it belongs in "
+                       f"{'ABCD'[i]}1). Row 1 now reads: {header}")
+    return out
+
+
+def to_records(values: list[list[str]]) -> list[dict]:
+    """Rows as {normalized header: cell}, for a tab that passed header_problems."""
+    header = values[0]
+    return [normalize_row(dict(zip(header, row))) for row in values[1:]]
+
+
+def validate_row(row: dict, problems: dict[str, str]) -> tuple[str, dict] | None:
+    """(state or "__default__", action), or None for a row that supplies no action.
+
+    A row that looks like a mistake is recorded in `problems` as {state: what to fix}.
+    """
     state = row.get("state", "")
     if not state:
         return None
@@ -120,7 +156,7 @@ def validate_row(row: dict) -> tuple[str, dict] | None:
         if state in ("District of Columbia", "DC", "Other"):
             print(f"  INFO: '{state}' is always default in the embed — skipping row.", file=sys.stderr)
         else:
-            print(f"  WARN: unknown state '{state}' — skipping.", file=sys.stderr)
+            problems[state] = "not a state name. Use the full name, e.g. Pennsylvania."
         return None
 
     url = row.get("url", "")
@@ -129,17 +165,16 @@ def validate_row(row: dict) -> tuple[str, dict] | None:
     # Fully-blank state rows are intentional — the state falls back to default. Silent skip.
     if not url and not headline and not description:
         return None
-    # Partial rows are almost certainly an editing mistake. Warn loudly.
+    # Partial rows are almost certainly an editing mistake.
     if not url or not headline or not description:
-        print(f"  WARN: '{state}' has some but not all of url/headline/description — skipping.", file=sys.stderr)
+        problems[state] = ("only some of URL, Headline and Description are filled in. "
+                           "Fill in all three, or clear all three to use the national action.")
         return None
-    # Scheme check, upstream of the embed's own. The browser's `new URL()` accepts
-    # `javascript:` and `data:`, and the embed now refuses those too — but refusing
-    # HERE turns a bad cell into a loud WARN in the Civis log, instead of a state
-    # that silently renders the national default (Georgia did, from ~2026-08-25,
-    # because its url cell held a page title).
+    # The embed also refuses non-http links (`javascript:`, `data:`), but it does so
+    # silently, by showing the national default.
     if not re.match(r"^https?://", url.strip(), re.IGNORECASE):
-        print(f"  WARN: '{state}' url is not an http(s) URL ({url[:60]!r}) — skipping.", file=sys.stderr)
+        problems[state] = (f"the URL cell is not a link ({url[:60]!r}). "
+                           "Paste the full address, starting with https://.")
         return None
 
     key = "__default__" if is_default else state
@@ -154,7 +189,9 @@ def build_states_json(
     state_rows: list[dict],
     default_rows: list[dict],
     previous: dict,
+    problems: dict[str, str],
 ) -> dict:
+    """The new states.json. `problems` collects {state: what to fix in the Sheet}."""
     # Default resolution order (lowest to highest): previous states.json (so a
     # missing default tab + missing in-tab DEFAULT doesn't wipe out the last
     # known good default), then the dedicated default tab, then any in-tab
@@ -164,21 +201,37 @@ def build_states_json(
         # Normalize previous default so dedup against new sheet rows works.
         default = {**default, "description": normalize_description(default["description"])}
 
-    for raw in default_rows:
-        result = validate_row(normalize_row(raw))
+    found_default = False
+    for row in default_rows:
+        result = validate_row(row, problems)
         if result and result[0] == "__default__":
             default = result[1]
+            found_default = True
 
     states: dict[str, dict] = {}
-    for raw in state_rows:
-        result = validate_row(normalize_row(raw))
+    for row in state_rows:
+        result = validate_row(row, problems)
         if not result:
             continue
         key, action = result
         if key == "__default__":
             default = action
+            found_default = True
         else:
             states[key] = action
+    if not found_default:
+        problems.setdefault("DEFAULT", "no usable DEFAULT row on the default tab. "
+                            "The last published national action stays up.")
+
+    # A published state whose row is unusable or gone keeps its last good action.
+    # Clearing the row's cells is how a state is taken down, so a blank row doesn't count.
+    listed = {row.get("state") for row in state_rows}
+    for state, action in (previous.get("states") or {}).items():
+        if state not in listed:
+            problems[state] = ("published, but its row is gone from the state tab. Put the "
+                               "row back; to use the national action, leave its cells blank.")
+        if state in problems and state not in states:
+            states[state] = action
 
     # Strip rows that match default exactly — embed falls back automatically.
     states = {k: v for k, v in states.items() if v != default}
@@ -194,6 +247,18 @@ def build_states_json(
         "default": default,
         "states": states,
     }
+
+
+def report_problems(problems: dict[str, str], today: date) -> bool:
+    """Print every Sheet problem. True if any should fail the job."""
+    failing = False
+    for state, message in sorted(problems.items()):
+        until = KNOWN_PROBLEMS.get(state)
+        known = until is not None and today <= until
+        failing |= not known
+        label = f"KNOWN (fails the job after {until})" if known else "FIX THE SHEET"
+        print(f"  {label}: '{state}': {message}", file=sys.stderr)
+    return failing
 
 
 def serialize(data: dict) -> bytes:
@@ -253,8 +318,16 @@ def main() -> int:
     # Single connection — fetch both tabs before the context closes.
     with SheetsConnector() as conn:
         spreadsheet = conn.get_spreadsheet(sheet_id)
-        default_rows = spreadsheet.worksheet(default_tab).get_all_records()
-        state_rows = spreadsheet.worksheet(state_tab).get_all_records()
+        default_values = spreadsheet.worksheet(default_tab).get_all_values()
+        state_values = spreadsheet.worksheet(state_tab).get_all_values()
+
+    bad_headers = header_problems(default_tab, default_values) + header_problems(state_tab, state_values)
+    if bad_headers:
+        for message in bad_headers:
+            print(f"  FIX THE SHEET: {message}", file=sys.stderr)
+        print("Nothing published; the map keeps showing the last good version.", file=sys.stderr)
+        return 1
+    default_rows, state_rows = to_records(default_values), to_records(state_values)
     print(f"  Default tab '{default_tab}': {len(default_rows)} rows")
     print(f"  State tab '{state_tab}': {len(state_rows)} rows")
 
@@ -262,16 +335,18 @@ def main() -> int:
     if STATES_JSON.exists():
         previous = json.loads(STATES_JSON.read_text(encoding="utf-8"))
 
-    data = build_states_json(state_rows, default_rows, previous)
+    problems: dict[str, str] = {}
+    data = build_states_json(state_rows, default_rows, previous, problems)
 
     default_headline = (data["default"].get("headline") or "(none)")[:70]
     print(f"  Default headline: {default_headline}")
     print(f"  Custom state rows: {len(data['states'])}")
+    exit_code = 1 if report_problems(problems, date.today()) else 0
 
     if args.dry_run:
         print("Dry run — not writing.")
         print(json.dumps(data, indent=2, ensure_ascii=False))
-        return 0
+        return exit_code
 
     wrote_local = write_json_if_changed(data)
     if wrote_local:
@@ -301,7 +376,7 @@ def main() -> int:
                 print(f"No push needed — {repo} already has identical content.")
     else:
         print("Skipped publish (no --push flag).")
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

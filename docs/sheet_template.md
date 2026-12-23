@@ -45,18 +45,22 @@ types them.
 
 ## Behavior
 
-- The **default tab must have exactly one usable row** (the `DEFAULT` row). If it's
-  missing entirely the script falls back to the previous default in `data/states.json`
-  rather than fail-hard, but that's a fragile state — keep the default tab populated.
+- **A mistake in the Sheet never takes a working state off the map.** The state keeps the
+  action already published, the other states still update, and the job exits 1 with a
+  `FIX THE SHEET` line saying what to change. That covers a link cell that isn't a URL, a
+  half-filled row, a misspelled state name, a deleted row and an unusable `DEFAULT` row.
+- **A missing or renamed required header publishes nothing**; the last version stays up and
+  the job exits 1 naming the tab and cell.
+- **To take a state's action down**, clear its URL, headline and description. Don't delete
+  the row.
 - **Blank state rows fall back to default** automatically (silent skip in the script;
   the embed then uses the default for that state).
 - **State rows whose content exactly matches the default** are also dropped, even if all
   three fields are filled. This keeps `states.json` compact for the embed.
 - Rows for `District of Columbia` or `Other` on the state-rows tab are skipped — those
   states are hardcoded to default in the embed.
-- Unknown state names are logged as warnings and skipped.
-- **Partial rows** (some but not all of url/headline/description filled) are logged as
-  warnings and skipped — almost always an editing mistake.
+- A problem someone is already fixing can be listed in `KNOWN_PROBLEMS` in
+  `scripts/sync_actions.py` with a date; it is printed but doesn't fail the job until then.
 
 ## Example
 

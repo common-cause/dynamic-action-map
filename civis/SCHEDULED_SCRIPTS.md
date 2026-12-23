@@ -17,6 +17,7 @@
 - **Source script:** `civis/sync_actions.sh` (version-controlled job body)
 - **APIs:** Google Sheets API (60 reads/min/user), GitHub API (5000 requests/hr/authenticated PAT)
 - **Description:** Runs `python app/scripts/sync_actions.py --push`. Reads the source Google Sheet, writes `data/states.json` if anything changed, then publishes the file to `main` via the GitHub contents API (`ccef_connections.GitHubConnector`, deploy PAT — no local git checkout). GitHub Actions auto-deploys the new JSON to GitHub Pages on push; the embed picks up the change on the next page load. No-op on days when the Sheet is unchanged (the script compares default + states maps before writing).
+- **Exit code:** 1 when the Sheet has a problem to fix (`FIX THE SHEET` lines at the end of the log). Good rows are still published and a broken state keeps its last action. Tests: `tests/test_sync_actions.py`.
 
 #### Civis configuration
 
