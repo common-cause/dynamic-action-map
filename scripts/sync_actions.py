@@ -192,10 +192,8 @@ def build_states_json(
     problems: dict[str, str],
 ) -> dict:
     """The new states.json. `problems` collects {state: what to fix in the Sheet}."""
-    # Default resolution order (lowest to highest): previous states.json (so a
-    # missing default tab + missing in-tab DEFAULT doesn't wipe out the last
-    # known good default), then the dedicated default tab, then any in-tab
-    # DEFAULT-keyed row on the state-rows tab.
+    # Default action, lowest to highest priority: the previous states.json, the
+    # default tab, a DEFAULT row on the state-rows tab.
     default = previous.get("default") or {}
     if default and "description" in default:
         # Normalize previous default so dedup against new sheet rows works.
@@ -283,11 +281,9 @@ def publish_to_github(data: dict, repo: str) -> str | None:
     """
     Publish states.json to the GitHub repo via the contents API.
 
-    Returns the commit SHA if a write happened, or None if the repo already had
-    identical bytes. NOTE: serialize() embeds a wall-clock timestamp in
-    _meta.source, so these bytes differ on every run — this is NOT idempotent on
-    its own. The no-op-day guarantee comes from the caller gating on an actual
-    content change (see main); don't call this unconditionally.
+    Returns the commit SHA, or None if the repo already had identical bytes.
+    Call only when the content changed: _meta.source holds a timestamp, so the
+    bytes differ on every run and each call would commit.
     """
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     with GitHubConnector(credential_name=GITHUB_CREDENTIAL_NAME) as gh:
@@ -359,16 +355,12 @@ def main() -> int:
         if not repo:
             print("ERROR: --push requires GITHUB_REPO in env.", file=sys.stderr)
             return 2
-        # Only publish when the state content actually changed. serialize() embeds
-        # a wall-clock timestamp in _meta.source, so the bytes differ every run;
-        # publishing unconditionally would commit (and trigger a Pages deploy)
-        # daily even on no-op runs. On Civis the repo is freshly cloned, so
-        # wrote_local reflects a genuine change vs what's already on main.
+        # Publish only on a content change, or every run would commit and deploy
+        # Pages. On Civis the repo is freshly cloned, so wrote_local compares with
+        # what's on main.
         if not wrote_local:
             print(f"No content change — skipping publish to {repo}.")
         else:
-            # GitHubConnector reads DYNAMIC_ACTION_MAP_GITHUB_PAT_PASSWORD via
-            # CredentialManager; missing-credential errors surface from there.
             commit_sha = publish_to_github(data, repo)
             if commit_sha:
                 print(f"Pushed {commit_sha[:7]} to {repo}.")
